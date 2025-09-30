@@ -9,7 +9,8 @@ public class FileItem {
     public enum DownloadStatus {
         NOT_STARTED,
         DOWNLOADING,
-        COMPLETED
+        COMPLETED,
+        FAILED
     }
 
     public FileItem(String name, String size) {

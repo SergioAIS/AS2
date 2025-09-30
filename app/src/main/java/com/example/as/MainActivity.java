@@ -1,14 +1,20 @@
 package com.example.as;
 
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.content.IntentFilter;
+import android.net.ConnectivityManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.View;
-import android.widget.Button;
 import android.widget.TextView;
+import android.widget.Toast;
+
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
 import com.example.as.adapter.FileAdapter;
 import com.example.as.model.FileItem;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
@@ -27,43 +33,69 @@ public class MainActivity extends AppCompatActivity {
     private FileAdapter adapter;
     private List<FileItem> fileList;
 
-    // --- Concurrencia ---
     private ExecutorService executorService;
     private Handler progressHandler;
     private AtomicInteger completedDownloads = new AtomicInteger(0);
+
+    private NetworkReceiver networkReceiver;
+
+    public static List<FileItem> fileListStatic;
+    public static boolean isConnected = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        // Inicializar vistas
         recyclerView = findViewById(R.id.recyclerView);
         btnDownloadAll = findViewById(R.id.btnDownloadAll);
         tvGlobalStatus = findViewById(R.id.tvGlobalStatus);
 
-        // Preparar datos y RecyclerView
+        networkReceiver = new NetworkReceiver();
+
         setupRecyclerView();
 
-        // ---------------------------------
-        // ⚙️ TÉCNICA 2: EXECUTOR SERVICE
-        // ---------------------------------
-        // Creamos un pool de 3 hilos. Descargará 3 archivos a la vez como máximo.
         executorService = Executors.newFixedThreadPool(3);
 
-        btnDownloadAll.setOnClickListener(v -> downloadAllFiles());
+        btnDownloadAll.setOnClickListener(v -> {
+            if (!isConnected) {
+                Toast.makeText(this, "No hay conexión a Internet", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            downloadAllFiles();
+        });
 
-        // ---------------------------------
-        // ⚙️ TÉCNICA 3: HANDLER
-        // ---------------------------------
-        // Handler para actualizar el estado global de las descargas.
         progressHandler = new Handler(Looper.getMainLooper());
         startGlobalProgressChecker();
+
+        // Job
+        JobScheduler jobScheduler = (JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+        ComponentName componentName = new ComponentName(this, DownloadJobService.class);
+
+        JobInfo jobInfo = new JobInfo.Builder(1, componentName)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setRequiresCharging(true)
+                .setPeriodic(15 * 60 * 1000)
+                .build();
+
+        jobScheduler.schedule(jobInfo);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
+        registerReceiver(networkReceiver, filter);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        unregisterReceiver(networkReceiver);
     }
 
     private void setupRecyclerView() {
         fileList = new ArrayList<>();
-        // Datos de ejemplo
         fileList.add(new FileItem("Reporte_Anual.pdf", "5.2 MB"));
         fileList.add(new FileItem("Presentacion_Q3.pptx", "12.8 MB"));
         fileList.add(new FileItem("Dataset_Ventas.csv", "8.1 MB"));
@@ -71,11 +103,13 @@ public class MainActivity extends AppCompatActivity {
         fileList.add(new FileItem("Video_Tutorial.mp4", "55.0 MB"));
         fileList.add(new FileItem("Backup_Codigo.rar", "23.4 MB"));
 
+        fileListStatic = fileList;
+
         adapter = new FileAdapter(fileList, position -> {
-            // ---------------------------------
-            // ⚙️ TÉCNICA 1: THREAD TRADICIONAL
-            // ---------------------------------
-            // Al hacer clic en el ícono de descarga, se inicia un nuevo hilo.
+            if (!isConnected) {
+                Toast.makeText(this, "No hay conexión a Internet", Toast.LENGTH_SHORT).show();
+                return;
+            }
             FileItem item = fileList.get(position);
             if (item.getStatus() == FileItem.DownloadStatus.NOT_STARTED) {
                 startDownload(item, position);
@@ -86,49 +120,45 @@ public class MainActivity extends AppCompatActivity {
         recyclerView.setAdapter(adapter);
     }
 
-    // Método para simular una descarga. Usado por el Thread y el Executor.
-    private void simulateDownload(FileItem item, int position) {
+    public void simulateDownload(FileItem item, int position) {
         item.setStatus(FileItem.DownloadStatus.DOWNLOADING);
-
-        // Actualizar UI para mostrar que la descarga ha comenzado
         runOnUiThread(() -> adapter.notifyItemChanged(position));
 
         try {
             for (int i = 0; i <= 100; i++) {
+                if (!isConnected) {
+                    item.setStatus(FileItem.DownloadStatus.FAILED);
+                    runOnUiThread(() -> adapter.notifyItemChanged(position));
+                    return;
+                }
+
                 item.setProgress(i);
-                // Actualizamos la UI en el hilo principal
                 runOnUiThread(() -> adapter.notifyItemChanged(position));
-                Thread.sleep(50); // Simula el tiempo de descarga
+                Thread.sleep(50);
             }
             item.setStatus(FileItem.DownloadStatus.COMPLETED);
-            completedDownloads.incrementAndGet(); // Hilo seguro
-
-            // Actualizar UI para mostrar que la descarga ha finalizado
+            completedDownloads.incrementAndGet();
             runOnUiThread(() -> adapter.notifyItemChanged(position));
-
         } catch (InterruptedException e) {
+            item.setStatus(FileItem.DownloadStatus.FAILED);
             Thread.currentThread().interrupt();
         }
     }
 
-    // Método que inicia la descarga para la TÉCNICA 1
     private void startDownload(FileItem item, int position) {
         new Thread(() -> simulateDownload(item, position)).start();
     }
 
-    // Método que inicia la descarga para la TÉCNICA 2
     private void downloadAllFiles() {
         for (int i = 0; i < fileList.size(); i++) {
             FileItem item = fileList.get(i);
             if (item.getStatus() == FileItem.DownloadStatus.NOT_STARTED) {
                 final int position = i;
-                // Enviamos la tarea al ExecutorService
                 executorService.submit(() -> simulateDownload(item, position));
             }
         }
     }
 
-    // Runnable para la TÉCNICA 3
     private final Runnable globalProgressChecker = new Runnable() {
         @Override
         public void run() {
@@ -136,7 +166,6 @@ public class MainActivity extends AppCompatActivity {
             int total = fileList.size();
             tvGlobalStatus.setText(String.format("Descargas: %d/%d", completed, total));
 
-            // Si no se han completado todas, vuelve a ejecutar esto en 1 segundo
             if (completed < total) {
                 progressHandler.postDelayed(this, 1000);
             }
@@ -144,15 +173,13 @@ public class MainActivity extends AppCompatActivity {
     };
 
     private void startGlobalProgressChecker() {
-        // Inicia el chequeo periódico
         progressHandler.post(globalProgressChecker);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        // Es MUY importante limpiar los recursos para evitar memory leaks
-        executorService.shutdownNow(); // Detiene todas las tareas del executor
-        progressHandler.removeCallbacks(globalProgressChecker); // Detiene el handler
+        executorService.shutdownNow();
+        progressHandler.removeCallbacks(globalProgressChecker);
     }
 }
